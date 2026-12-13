@@ -51,6 +51,7 @@ class Map:
         self.link = 0
         self.extra_records = [None]  # map-extra records (towns, heroes...), index 0 unused
         self.time_events = []  # extra-record indices of time events (header[419])
+        self.rumours = []  # extra-record indices of rumours (header[418])
         self.rng = random.Random(seed)
 
     def cell(self, x, y):
@@ -200,7 +201,6 @@ class Map:
             c.obj = part
 
     def add_extra_record(self, cell, data):
-        assert len(data) in (70, 76)
         cell.meta = len(self.extra_records)
         self.extra_records.append(bytes(data))
 
@@ -216,6 +216,23 @@ class Map:
         data += message.encode("cp1252") + b"\0"
         self.time_events.append(len(self.extra_records))
         self.extra_records.append(data)
+
+    def add_sign(self, cell, text):
+        """A sign or bottle (signEventExtra): active byte, 8 reserved bytes, zero-terminated text."""
+        self.add_extra_record(cell, bytes([1]) + bytes(8) + text.encode("cp1252") + b"\0")
+
+    def add_map_event(self, cell, x, y, message, colors=(0, 1, 2, 3, 4, 5), resources=None, artifact=-1,
+                      human=True, computer=True, cancel_after_visit=True):
+        """An invisible map event (EventExtra with isMapEvent = 1) on the event object's cell."""
+        res = list(resources or [0] * 7)
+        data = struct.pack("<B7ihBBHHBHHB6B", 1, *res, artifact, int(computer), int(cancel_after_visit), 0, 0, 1,
+                           x, y, int(human), *[1 if c in colors else 0 for c in range(6)])
+        self.add_extra_record(cell, data + message.encode("cp1252") + b"\0")
+
+    def add_rumour(self, text):
+        """A tavern rumour: 8 zero bytes + zero-terminated text."""
+        self.rumours.append(len(self.extra_records))
+        self.extra_records.append(bytes(8) + text.encode("cp1252") + b"\0")
 
     # ---- UpdateTriggers: coasts and shore flags
     def can_be_coast(self, x, y):
@@ -344,7 +361,7 @@ class Map:
             pool.append(struct.pack("<HBBBBBII", 0xFFFF, 0, NONE, 0, 0, NONE, 0, 0))
         out = bytearray(header)
         assert len(out) == 420
-        out[418] = 0
+        out[418] = len(self.rumours)
         out[419] = len(self.time_events)
         out += struct.pack("<II", n, n)
         for cb in cell_bytes:
@@ -391,8 +408,8 @@ class Map:
             out += m
         out += bytes([0xFF, 0xFF, 0xFF]) * (144 - len(mines))
         out += bytes([max(1, obelisks)])
-        # rumour indices (none), then time event indices
-        for idx in self.time_events:
+        # rumour indices, then time event indices
+        for idx in self.rumours + self.time_events:
             out += struct.pack("<H", idx)
         out += struct.pack("<I", len(self.extra_records))  # i32 m_extraCount
         for rec in self.extra_records[1:]:
